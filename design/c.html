@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex"><title>C · 卡片</title>
+<style>
+  /* 和今日清单现在的 iPhone 风格一致：浅灰底、白卡片、系统蓝 */
+  :root { color-scheme: light dark; --bg:#f2f2f7; --card:#fff; --text:#000; --muted:#8a8a8e; --line:rgba(60,60,67,.13); --accent:#007aff; --green:#34c759; --red:#ff3b30; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#000; --card:#1c1c1e; --text:#fff; --muted:#8d8d93; --line:rgba(84,84,88,.55); --accent:#0a84ff; --green:#30d158; --red:#ff453a; } }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { height:100%; margin:0; }
+  body { font:16px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background:var(--bg); color:var(--text);
+         display:flex; flex-direction:column; padding:calc(env(safe-area-inset-top) + 10px) 16px calc(env(safe-area-inset-bottom) + 14px); overflow:hidden; }
+  .top { display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:12px; }
+  h1 { font-size:28px; margin:0; font-weight:700; } .sub { color:var(--muted); font-size:14px; margin-top:2px; }
+  .tb { border:0; background:var(--card); border-radius:10px; padding:7px 12px; font-size:15px; color:var(--text); }
+  .card { background:var(--card); border-radius:14px; padding:16px; margin-bottom:12px; }
+  .hero { display:flex; align-items:center; gap:18px; }
+  .av { position:relative; width:84px; height:84px; flex:none; display:grid; place-items:center; }
+  .av .face { width:64px; height:64px; border-radius:50%; display:grid; place-items:center; font-size:26px; font-weight:700; color:#fff;
+              background:linear-gradient(150deg, #4f8bff, #7b5cff); position:relative; z-index:2; transition:transform .08s linear, background .4s; }
+  .av.listen .face { background:linear-gradient(150deg, #34c759, #20b2aa); }
+  .av.off .face { background:linear-gradient(150deg, #a1a1aa, #71717a); }
+  .ring { position:absolute; inset:10px; border-radius:50%; border:2px solid var(--accent); opacity:0; }
+  .av.listen .ring { border-color:var(--green); }
+  .av.pulse .ring { animation:ring 1.8s ease-out infinite; } .av.pulse .ring:nth-child(2) { animation-delay:.6s; } .av.pulse .ring:nth-child(3) { animation-delay:1.2s; }
+  @keyframes ring { from { transform:scale(.8); opacity:.7; } to { transform:scale(1.45); opacity:0; } }
+  .hs b { font-size:22px; display:block; } .hs span { color:var(--muted); font-size:14px; }
+  .dots i { display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--accent); margin-right:4px; animation:d 1s infinite; opacity:.3; }
+  .dots i:nth-child(2) { animation-delay:.15s; } .dots i:nth-child(3) { animation-delay:.3s; } @keyframes d { 30% { opacity:1; transform:translateY(-3px); } }
+  h2 { font-size:13px; font-weight:600; color:var(--muted); margin:0 0 8px; letter-spacing:.02em; }
+  .say { font-size:21px; line-height:1.5; min-height:3em; }
+  .say.dim { color:var(--muted); font-size:16px; }
+  .list { list-style:none; padding:0; margin:0; }
+  .list li { display:flex; align-items:center; gap:10px; padding:9px 0; border-top:1px solid var(--line); animation:up .3s ease-out; }
+  .list li:first-child { border-top:0; }
+  .tag { font-size:12px; font-weight:600; color:var(--accent); border:1px solid var(--accent); border-radius:6px; padding:1px 6px; }
+  .list .t { flex:1; } .list .s { color:var(--green); font-size:13px; display:flex; align-items:center; gap:3px; }
+  .empty { color:var(--muted); font-size:15px; }
+  @keyframes up { from { transform:translateY(6px); opacity:0; } }
+  .grow { flex:1; }
+  .btn { width:100%; height:58px; border:0; border-radius:16px; color:#fff; font:600 19px -apple-system, "PingFang SC", sans-serif; background:var(--accent);
+         display:flex; align-items:center; justify-content:center; gap:8px; }
+  .btn.live { background:var(--red); }
+  .demo { text-align:center; font-size:11px; color:var(--muted); margin-top:8px; }
+</style></head>
+<body>
+  <div class="top"><div><h1>说话</h1><div class="sub">问自己的事 · 记账 · 提醒</div></div><button class="tb">收起</button></div>
+  <div class="card hero">
+    <div class="av pulse" id="av"><span class="ring"></span><span class="ring"></span><span class="ring"></span><div class="face" id="face">秘</div></div>
+    <div class="hs"><b id="label"></b><span id="hint">简报更新于今天 08:05</span></div>
+  </div>
+  <div class="card"><h2>它说</h2><div class="say dim" id="say">比如：今天有什么事？这个月餐饮花了多少？记一笔午饭 35。</div></div>
+  <div class="card"><h2>这次记下的</h2><ul class="list" id="list"><li class="empty">还没有</li></ul></div>
+  <div class="grow"></div>
+  <button class="btn" id="btn"></button>
+  <div class="demo">演示 C · 卡片（和今日清单同一套样式，假数据，自动循环）</div>
+<script src="sim.js"></script>
+<script>
+  const $ = id => document.getElementById(id);
+  Sim({
+    reset() { $('list').innerHTML = '<li class="empty">还没有</li>'; $('say').className = 'say dim'; $('say').textContent = '比如：今天有什么事？这个月餐饮花了多少？记一笔午饭 35。'; },
+    state(s, label) {
+      $('label').innerHTML = s === 'thinking' ? '在想<span class="dots"> <i></i><i></i><i></i></span>' : label;
+      $('av').className = 'av' + (s === 'listening' ? ' listen pulse' : s === 'speaking' || s === 'connecting' ? ' pulse' : s === 'ended' || s === 'idle' ? ' off' : '');
+      const live = !['idle', 'ended'].includes(s);
+      $('btn').className = 'btn' + (live ? ' live' : '');
+      $('btn').innerHTML = live ? ICON.stop.replace(/26/g, '20') + '结束' : ICON.mic.replace(/30/g, '22') + '开始说话';
+      if (s === 'speaking') { $('say').className = 'say'; $('say').textContent = ''; }
+    },
+    level(mic, out, s) { const v = Math.max(mic, out); $('face').style.transform = (s === 'listening' || s === 'speaking') ? `scale(${1 + v * 0.18})` : ''; },
+    text(t) { $('say').textContent = t; },
+    note(n) {
+      const e = $('list').querySelector('.empty'); if (e) e.remove();
+      $('list').insertAdjacentHTML('beforeend', `<li><span class="tag">${n.kind}</span><span class="t">${n.text}</span><span class="s">${ICON.check}${n.state}</span></li>`);
+    },
+  });
+</script>
+</body></html>

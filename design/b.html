@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex"><title>B · 声波</title>
+<style>
+  :root { color-scheme: light dark; --bg:#ffffff; --fg:#000; --mute:#8a8a8e; --bubble:#f2f2f7; --line:rgba(60,60,67,.12); --acc:#007aff; --green:#34c759; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#000; --fg:#fff; --mute:#8d8d93; --bubble:#1c1c1e; --line:rgba(84,84,88,.5); --acc:#0a84ff; --green:#30d158; } }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { height:100%; margin:0; }
+  body { font:17px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background:var(--bg); color:var(--fg);
+         display:flex; flex-direction:column; padding:calc(env(safe-area-inset-top) + 6px) 16px calc(env(safe-area-inset-bottom) + 16px); overflow:hidden; }
+  .nav { display:flex; justify-content:space-between; align-items:center; height:40px; color:var(--acc); }
+  .nav button { background:none; border:0; color:inherit; font:inherit; padding:6px 0; display:flex; align-items:center; gap:2px; }
+  h1 { font-size:32px; line-height:1.15; margin:6px 0 2px; font-weight:700; letter-spacing:-.01em; }
+  .st { display:flex; align-items:center; gap:7px; color:var(--mute); font-size:15px; height:22px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--mute); transition:background .3s; }
+  .dot.on { background:var(--green); animation:blink 1.2s ease-in-out infinite; } .dot.busy { background:var(--acc); }
+  @keyframes blink { 50% { opacity:.35; } }
+  .wave { height:96px; margin:14px 0 6px; display:flex; align-items:center; justify-content:center; gap:4px; }
+  .wave i { display:block; width:5px; border-radius:3px; background:var(--line); height:6px; transition:height .07s linear, background .3s; }
+  .log { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:10px; padding:8px 0; mask-image:linear-gradient(to bottom, transparent, #000 18px); }
+  .msg { align-self:flex-start; max-width:86%; background:var(--bubble); padding:10px 14px; border-radius:20px 20px 20px 6px; animation:up .3s ease-out; }
+  .sys { align-self:center; font-size:14px; color:var(--mute); display:flex; align-items:center; gap:6px; animation:up .3s ease-out; }
+  .sys .ok { color:var(--green); display:inline-flex; } .sys a { color:var(--acc); text-decoration:none; margin-left:4px; }
+  @keyframes up { from { transform:translateY(8px); opacity:0; } }
+  .hint { color:var(--mute); font-size:15px; text-align:center; margin-top:24px; }
+  .bar { padding-top:10px; }
+  .btn { width:100%; height:56px; border:0; border-radius:16px; font:600 18px -apple-system, "PingFang SC", sans-serif; color:#fff; background:var(--acc);
+         display:flex; align-items:center; justify-content:center; gap:8px; transition:background .3s; }
+  .btn.live { background:#ff3b30; }
+  .demo { text-align:center; font-size:11px; color:var(--mute); margin-top:8px; }
+</style></head>
+<body>
+  <div class="nav"><button id="close"></button><button id="gear" aria-label="设置"></button></div>
+  <h1>小秘书</h1>
+  <div class="st"><span class="dot" id="dot"></span><span id="label"></span></div>
+  <div class="wave" id="wave"></div>
+  <div class="log" id="log"><div class="hint" id="hint">问问今天的安排、这个月的开销，或者让它记一笔</div></div>
+  <div class="bar"><button class="btn" id="btn"></button></div>
+  <div class="demo">演示 B · 声波（假数据，自动循环）</div>
+<script src="sim.js"></script>
+<script>
+  const $ = id => document.getElementById(id);
+  $('close').innerHTML = ICON.down + '<span>收起</span>'; $('gear').innerHTML = ICON.gear;
+  const N = 33, bars = [];
+  for (let i = 0; i < N; i++) { const b = document.createElement('i'); $('wave').appendChild(b); bars.push(b); }
+  let cur = null;
+  Sim({
+    reset() { $('log').innerHTML = '<div class="hint">问问今天的安排、这个月的开销，或者让它记一笔</div>'; cur = null; },
+    state(s, label) {
+      $('label').textContent = label;
+      $('dot').className = 'dot' + (s === 'listening' ? ' on' : ['thinking', 'speaking', 'connecting'].includes(s) ? ' busy' : '');
+      const live = !['idle', 'ended'].includes(s);
+      $('btn').className = 'btn' + (live ? ' live' : '');
+      $('btn').innerHTML = live ? ICON.stop.replace('26', '20').replace('26', '20') + '结束' : ICON.mic.replace('30', '22').replace('30', '22') + '开始说话';
+      if (s === 'speaking') { const h = $('log').querySelector('.hint'); if (h) h.remove(); cur = document.createElement('div'); cur.className = 'msg'; $('log').appendChild(cur); }
+    },
+    level(mic, out, s, k) {
+      const v = s === 'listening' ? mic : s === 'speaking' ? out : 0;
+      const col = s === 'listening' ? 'var(--green)' : s === 'speaking' ? 'var(--acc)' : s === 'thinking' ? 'var(--acc)' : 'var(--line)';
+      bars.forEach((b, i) => {
+        const c = Math.abs(i - (N - 1) / 2) / ((N - 1) / 2);
+        let h = 6;
+        if (v) h = 6 + v * 88 * (1 - c * 0.75) * (0.55 + 0.45 * Math.abs(Math.sin(k * 9 + i * 0.7)));
+        else if (s === 'thinking') h = 6 + 10 * Math.max(0, Math.sin(k * 6 - i * 0.45));
+        b.style.height = h + 'px'; b.style.background = col;
+      });
+    },
+    text(t) { if (cur) { cur.textContent = t; $('log').scrollTop = 1e6; } },
+    note(n) { $('log').insertAdjacentHTML('beforeend', `<div class="sys"><span class="ok">${ICON.check}</span>已发给 Claude ·【${n.kind}】${n.text}<a href="#">撤回</a></div>`); $('log').scrollTop = 1e6; },
+  });
+</script>
+</body></html>
