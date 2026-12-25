@@ -225,7 +225,7 @@ function resultText() {
   const lines = [
     `语音测试结果 ${new Date().toLocaleString('zh-CN')}`,
     `设置：${cfg.vad}${cfg.vad === 'server_vad' ? ' ' + cfg.silence + 'ms' : ''}，音色 ${cfg.voice}，长背景 ${cfg.long ? '开' : '关'}，主动打断 ${cfg.barge ? '开' : '关'}`,
-    `连接：${connInfo ? `到可以说话 ${connInfo.readyMs ?? '?'}ms = 麦克风 ${connInfo.micMs ?? '?'} + 网络候选 ${connInfo.iceMs ?? '?'}（${connInfo.candidates ?? '?'} 个）+ 中转 ${connInfo.relayMs ?? '?'}（阿里云 ${connInfo.upstreamMs ?? '?'}，函数已运行 ${connInfo.uptime ?? '?'}）+ 建连 ${connInfo.connectMs ?? '?'} + 会话 ${connInfo.sessionMs ?? '?'}` : '–'}`,
+    `连接：${connInfo?.reconnects ? `（通话中断线后自动恢复 ${connInfo.reconnects} 次）` : ''}${connInfo ? `到可以说话 ${connInfo.readyMs ?? '?'}ms = 麦克风 ${connInfo.micMs ?? '?'} + 网络候选 ${connInfo.iceMs ?? '?'}（${connInfo.candidates ?? '?'} 个）+ 中转 ${connInfo.relayMs ?? '?'}（阿里云 ${connInfo.upstreamMs ?? '?'}，函数已运行 ${connInfo.uptime ?? '?'}）+ 建连 ${connInfo.connectMs ?? '?'} + 会话 ${connInfo.sessionMs ?? '?'}` : '–'}`,
     `说完→出声 中位数：${median(turns.filter(t => t.kind === 'voice').map(t => t.total)) ?? '–'} ms；工具轮中位数：${median(turns.filter(t => t.kind === 'tool').map(t => t.total)) ?? '–'} ms`,
     '轮次（说完→出声 / 判停 / 服务端→出声 ms，回答开头）：',
     ...turns.map((t, i) => `${i + 1}${t.kind === 'tool' ? '工具' : ''}: ${fmt(t.total)} / ${fmt(t.vad)} / ${fmt(t.server)}${t.kind === 'tool' ? `（工具后 ${fmt(t.afterTool)}）` : ''}  ${(t.text || '').slice(0, 30)}`),
@@ -310,7 +310,11 @@ class Session {
     this.pc.onconnectionstatechange = () => {
       const st = this.pc.connectionState;
       log('..', 'WebRTC ' + st);
-      if (st === 'connected') { this.tConnected = performance.now(); if (this.tAnswer) connInfo.connectMs = Math.round(this.tConnected - this.tAnswer); this.tryInit(); }
+      if (st === 'connected') {
+        if (!this.tConnected) { this.tConnected = performance.now(); if (this.tAnswer) connInfo.connectMs = Math.round(this.tConnected - this.tAnswer); }
+        else { connInfo.reconnects = (connInfo.reconnects || 0) + 1; setStatus('连接已恢复'); }
+        this.tryInit();
+      }
       else if (st === 'failed' || st === 'closed') this.end('连接' + (st === 'failed' ? '失败' : '已关闭'));
       else if (st === 'disconnected') setStatus('连接中断，等待恢复…', true);
     };
@@ -547,6 +551,18 @@ document.addEventListener('visibilitychange', () => {
   else if (sess.ready && !sess.stopped) sess.wake();
 });
 window.addEventListener('pagehide', () => sess?.end('页面关闭'));
+
+// Wake the relay as soon as the page opens (Function Compute cold start takes seconds).
+let warm = null;
+function warmRelay() {
+  if (!relayBase()) return;
+  const t = performance.now();
+  warm = fetch(relayBase() + '/health', { cache: 'no-store' })
+    .then(r => { const up = Number(r.headers.get('x-relay-uptime-ms')); log('..', `预热中转 ${Math.round(performance.now() - t)} ms${up && up < 5000 ? '（刚冷启动）' : ''}`); })
+    .catch(e => log('..', '预热中转失败：' + e.message));
+}
+warmRelay();
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !sess) warmRelay(); });
 </script>
 </body>
 </html>
