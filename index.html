@@ -82,6 +82,7 @@
   <label>判断说完的方式</label>
   <select id="sVad">
     <option value="semantic_vad">语义判断（过滤「嗯」和背景音）</option>
+    <option value="semantic_vad_ec">语义判断·更灵敏（更容易打断它）</option>
     <option value="server_vad">静音判断（按停顿时长）</option>
   </select>
   <label>静音多久算说完（毫秒，仅静音判断用，200–6000）</label>
@@ -224,7 +225,7 @@ function resultText() {
   const lines = [
     `语音测试结果 ${new Date().toLocaleString('zh-CN')}`,
     `设置：${cfg.vad}${cfg.vad === 'server_vad' ? ' ' + cfg.silence + 'ms' : ''}，音色 ${cfg.voice}，长背景 ${cfg.long ? '开' : '关'}，主动打断 ${cfg.barge ? '开' : '关'}`,
-    `连接：${connInfo ? `中转 ${connInfo.relayMs}ms（阿里云 ${connInfo.upstreamMs ?? '?'}ms，函数已运行 ${connInfo.uptime ?? '?'}ms）、到可以说话 ${connInfo.readyMs ?? '?'}ms` : '–'}`,
+    `连接：${connInfo ? `到可以说话 ${connInfo.readyMs ?? '?'}ms = 麦克风 ${connInfo.micMs ?? '?'} + 网络候选 ${connInfo.iceMs ?? '?'}（${connInfo.candidates ?? '?'} 个）+ 中转 ${connInfo.relayMs ?? '?'}（阿里云 ${connInfo.upstreamMs ?? '?'}，函数已运行 ${connInfo.uptime ?? '?'}）+ 建连 ${connInfo.connectMs ?? '?'} + 会话 ${connInfo.sessionMs ?? '?'}` : '–'}`,
     `说完→出声 中位数：${median(turns.filter(t => t.kind === 'voice').map(t => t.total)) ?? '–'} ms；工具轮中位数：${median(turns.filter(t => t.kind === 'tool').map(t => t.total)) ?? '–'} ms`,
     '轮次（说完→出声 / 判停 / 服务端→出声 ms，回答开头）：',
     ...turns.map((t, i) => `${i + 1}${t.kind === 'tool' ? '工具' : ''}: ${fmt(t.total)} / ${fmt(t.vad)} / ${fmt(t.server)}${t.kind === 'tool' ? `（工具后 ${fmt(t.afterTool)}）` : ''}  ${(t.text || '').slice(0, 30)}`),
@@ -282,6 +283,7 @@ class Session {
     saveSettings();
     if (!relayBase() || !cfg.secret) { $('setBox').open = true; throw new Error('先在设置里填中转地址和口令'); }
     this.tStart = performance.now();
+    connInfo = {};
     setStatus('请求麦克风…');
     this.ctx = new (window.AudioContext || window.webkitAudioContext)();
     await this.ctx.resume().catch(() => {});
@@ -308,13 +310,14 @@ class Session {
     this.pc.onconnectionstatechange = () => {
       const st = this.pc.connectionState;
       log('..', 'WebRTC ' + st);
-      if (st === 'connected') this.tryInit();
+      if (st === 'connected') { this.tConnected = performance.now(); if (this.tAnswer) connInfo.connectMs = Math.round(this.tConnected - this.tAnswer); this.tryInit(); }
       else if (st === 'failed' || st === 'closed') this.end('连接' + (st === 'failed' ? '失败' : '已关闭'));
       else if (st === 'disconnected') setStatus('连接中断，等待恢复…', true);
     };
 
     this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     if (this.stopped) { this.stream.getTracks().forEach(t => t.stop()); return; }
+    connInfo.micMs = Math.round(performance.now() - this.tStart);
     const micSrc = this.ctx.createMediaStreamSource(this.stream);
     this.micAn = this.ctx.createAnalyser(); this.micAn.fftSize = 512;
     micSrc.connect(this.micAn);
@@ -322,7 +325,10 @@ class Session {
 
     setStatus('连接中…');
     await this.pc.setLocalDescription(await this.pc.createOffer());
+    const tIce = performance.now();
     await this.iceDone();
+    connInfo.iceMs = Math.round(performance.now() - tIce);
+    connInfo.candidates = (this.pc.localDescription.sdp.match(/^a=candidate:/gm) || []).length;
     const t = performance.now();
     const r = await fetch(relayBase() + '/sdp', {
       method: 'POST',
@@ -331,22 +337,28 @@ class Session {
       signal: this.abort.signal,
     });
     const body = await r.text();
-    connInfo = { relayMs: Math.round(performance.now() - t), upstreamMs: r.headers.get('x-upstream-ms'), uptime: r.headers.get('x-relay-uptime-ms') };
+    Object.assign(connInfo, { relayMs: Math.round(performance.now() - t), upstreamMs: r.headers.get('x-upstream-ms'), uptime: r.headers.get('x-relay-uptime-ms') });
     if (r.status === 401 && body.startsWith('unauthorized')) throw new Error('口令不对：设置里的口令和函数计算的 RELAY_SECRET 不一致（401）');
     if (!r.ok) throw new Error(`中转返回 ${r.status}：${body.slice(0, 200)}`);
     if (this.stopped) return;
     await this.pc.setRemoteDescription({ type: 'answer', sdp: body.trim().replace(/\r?\n/g, '\r\n') + '\r\n' });
+    this.tAnswer = performance.now();
     this.paintConn();
   }
 
   iceDone() {
     return new Promise((resolve) => {
       if (this.pc.iceGatheringState === 'complete') return resolve();
-      const timer = setTimeout(done, 3000);   // send what we have after 3 s
+      // Do not wait for full gathering (iOS can take seconds): send once gathering is complete,
+      // or 300 ms after the first candidate, at most after 1.5 s.
       const pc = this.pc;
-      function done() { clearTimeout(timer); pc.removeEventListener('icegatheringstatechange', check); resolve(); }
+      let grace = null;
+      const timer = setTimeout(done, 1500);
+      function done() { clearTimeout(timer); clearTimeout(grace); pc.removeEventListener('icegatheringstatechange', check); pc.removeEventListener('icecandidate', cand); resolve(); }
       function check() { if (pc.iceGatheringState === 'complete') done(); }
+      function cand(e) { if (e.candidate && !grace) grace = setTimeout(done, 300); }
       pc.addEventListener('icegatheringstatechange', check);
+      pc.addEventListener('icecandidate', cand);
     });
   }
 
@@ -401,6 +413,7 @@ class Session {
           this.ready = true;
           await this.audioTx.sender.replaceTrack(this.stream.getAudioTracks()[0]);
           connInfo.readyMs = Math.round(now - this.tStart);
+          if (this.tConnected) connInfo.sessionMs = Math.round(now - this.tConnected);
           this.paintConn();
           setStatus('可以说话了');
           this.wake();
@@ -464,9 +477,9 @@ class Session {
     if (!t || t.done) return;
     t.done = true;
     if (t.firstAudioAt) {
-      const base = t.kind === 'voice' ? (t.userEndAt ?? t.stoppedAt) : t.stoppedAt;
+      const base = t.userEndAt ?? t.stoppedAt;
       t.total = t.firstAudioAt - base;
-      t.vad = t.kind === 'voice' && t.userEndAt ? t.stoppedAt - t.userEndAt : null;
+      t.vad = t.userEndAt ? t.stoppedAt - t.userEndAt : null;
       t.server = t.firstAudioAt - t.stoppedAt;
       if (t.afterToolAt) t.afterTool = t.afterToolAt - t.toolSentAt;
     } else if (t.firstTextAt) {
@@ -490,7 +503,7 @@ class Session {
 
   paintConn() {
     if (!connInfo) return;
-    $('connInfo').textContent = `连接耗时：中转 ${connInfo.relayMs} ms（阿里云 ${connInfo.upstreamMs ?? '?'} ms${connInfo.uptime && Number(connInfo.uptime) < 5000 ? '，含冷启动' : ''}），到可以说话 ${connInfo.readyMs ?? '…'} ms`;
+    $('connInfo').textContent = `连接耗时：到可以说话 ${connInfo.readyMs ?? '…'} ms = 麦克风 ${connInfo.micMs ?? '?'} + 网络候选 ${connInfo.iceMs ?? '?'} + 中转 ${connInfo.relayMs ?? '?'}（阿里云 ${connInfo.upstreamMs ?? '?'}${connInfo.uptime && Number(connInfo.uptime) < 5000 ? '，含冷启动' : ''}）+ 建连 ${connInfo.connectMs ?? '?'} + 会话 ${connInfo.sessionMs ?? '?'}`;
   }
 
   async wake() {
