@@ -21,7 +21,7 @@ const crypto = require('crypto');
 const PORT = Number(process.env.FC_SERVER_PORT || process.env.PORT || 9000);
 const API_KEY = process.env.DASHSCOPE_API_KEY || '';
 const WORKSPACE_ID = (process.env.WORKSPACE_ID || '').trim();
-const RELAY_SECRET = process.env.RELAY_SECRET || '';
+const RELAY_SECRET = (process.env.RELAY_SECRET || '').trim();   // tolerate stray spaces from copy-paste
 const MODEL = process.env.MODEL || 'qwen3.8-omni-flash-realtime';
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGIN || 'https://zhengkangen.github.io')
   .split(',').map(s => s.trim()).filter(Boolean);
@@ -41,7 +41,7 @@ function configured() {
 
 function secretOk(given) {
   if (!given || !RELAY_SECRET) return false;
-  const a = crypto.createHash('sha256').update(String(given)).digest();
+  const a = crypto.createHash('sha256').update(String(given).trim()).digest();
   const b = crypto.createHash('sha256').update(RELAY_SECRET).digest();
   return crypto.timingSafeEqual(a, b);
 }

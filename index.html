@@ -74,7 +74,8 @@
   <label>中转地址（函数计算的访问地址）</label>
   <input id="sRelay" type="text" inputmode="url" autocomplete="off" placeholder="https://xxxx.cn-beijing.fcapp.run">
   <label>口令（和函数计算里的 RELAY_SECRET 一样）</label>
-  <input id="sSecret" type="password" autocomplete="off">
+  <input id="sSecret" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <label class="check"><input id="sShow" type="checkbox"> 显示口令（方便和密码 App 核对）</label>
   <div class="row" style="margin-top:8px">
     <button id="health" type="button">测一下中转</button><span id="healthOut" class="mute"></span>
   </div>
@@ -151,6 +152,7 @@ function saveSettings() {
 }
 paintSettings();
 for (const id of Object.values(fields)) $(id).addEventListener('change', saveSettings);
+$('sShow').onchange = () => { $('sSecret').type = $('sShow').checked ? 'text' : 'password'; };
 $('resetInstr').onclick = () => { $('sInstr').value = DEFAULT_INSTR; saveSettings(); };
 if (!cfg.relay || !cfg.secret) $('setBox').open = true;
 
@@ -330,6 +332,7 @@ class Session {
     });
     const body = await r.text();
     connInfo = { relayMs: Math.round(performance.now() - t), upstreamMs: r.headers.get('x-upstream-ms'), uptime: r.headers.get('x-relay-uptime-ms') };
+    if (r.status === 401 && body.startsWith('unauthorized')) throw new Error('口令不对：设置里的口令和函数计算的 RELAY_SECRET 不一致（401）');
     if (!r.ok) throw new Error(`中转返回 ${r.status}：${body.slice(0, 200)}`);
     if (this.stopped) return;
     await this.pc.setRemoteDescription({ type: 'answer', sdp: body.trim().replace(/\r?\n/g, '\r\n') + '\r\n' });
