@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>fake model</title></head>
+<body>
+<script>
+'use strict';
+// Plays the model side for local tests: answers the offer, opens a "txt" channel like the real
+// service, replies to session.update, and runs scripted turns (speech, reply audio, tool call).
+window.received = [];
+window.state = 'waiting';
+let pc, txt, clientCh, gain, ctx;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let n = 0;
+const id = p => `${p}_${Date.now()}_${n++}`;
+
+function send(ev) {
+  const ch = txt && txt.readyState === 'open' ? txt : clientCh;
+  ch.send(JSON.stringify(Object.assign({ event_id: id('event') }, ev)));
+}
+
+function onClient(ev) {
+  window.received.push(ev);
+  if (ev.type === 'session.update') {
+    send({ type: 'session.updated', session: ev.session });
+    window.state = 'ready';
+  } else if (ev.type === 'response.create') {
+    replyWithAudio('好的，已经记下了。', 600);
+  }
+}
+
+async function replyWithAudio(text, ms) {
+  const rid = id('resp');
+  send({ type: 'response.created', response: { id: rid } });
+  await sleep(150);
+  send({ type: 'response.audio_transcript.delta', response_id: rid, delta: text.slice(0, 3) });
+  gain.gain.value = 0.5;
+  await sleep(ms);
+  gain.gain.value = 0;
+  send({ type: 'response.audio_transcript.delta', response_id: rid, delta: text.slice(3) });
+  send({ type: 'response.audio_transcript.done', response_id: rid, transcript: text });
+  send({ type: 'response.audio.done', response_id: rid });
+  send({ type: 'response.done', response: { id: rid, status: 'completed', output: [] } });
+}
+
+window.runTurn = async () => {
+  send({ type: 'input_audio_buffer.speech_started', audio_start_ms: 100, item_id: id('item') });
+  await sleep(400);
+  send({ type: 'input_audio_buffer.speech_stopped', audio_end_ms: 500, item_id: id('item') });
+  await sleep(250);
+  await replyWithAudio('今天有三件待办。', 700);
+};
+
+window.runToolCall = async () => {
+  send({ type: 'input_audio_buffer.speech_started', audio_start_ms: 100, item_id: id('item') });
+  await sleep(300);
+  send({ type: 'input_audio_buffer.speech_stopped', audio_end_ms: 400, item_id: id('item') });
+  const rid = id('resp');
+  send({ type: 'response.created', response: { id: rid } });
+  send({ type: 'response.function_call_arguments.done', response_id: rid, call_id: 'call_test_1', name: 'add_expense',
+         arguments: ' {"amount": 32.5, "item": "Starbucks", "category": "餐饮"}' });
+  send({ type: 'response.done', response: { id: rid, status: 'completed', output: [{ type: 'function_call' }] } });
+  // the page should now send conversation.item.create + response.create -> onClient replies
+};
+
+window.sendError = () => send({ type: 'error', error: { type: 'invalid_request_error', code: 'test', message: 'test error, should not hang up' } });
+
+async function main() {
+  let offer;
+  while (!offer) {
+    const r = await fetch('/offer');
+    if (r.status === 200) offer = (await r.json()).sdp; else await sleep(200);
+  }
+  pc = new RTCPeerConnection();
+  pc.ondatachannel = ({ channel }) => {
+    clientCh = channel;
+    channel.onmessage = e => onClient(JSON.parse(e.data));
+  };
+  txt = pc.createDataChannel('txt');
+  txt.onopen = () => send({ type: 'session.created', session: { id: id('sess') } });
+  txt.onmessage = e => onClient(JSON.parse(e.data));
+  await pc.setRemoteDescription({ type: 'offer', sdp: offer });
+  ctx = new AudioContext();
+  await ctx.resume();
+  const osc = ctx.createOscillator(); osc.frequency.value = 440;
+  gain = ctx.createGain(); gain.gain.value = 0;
+  const dest = ctx.createMediaStreamDestination();
+  osc.connect(gain).connect(dest); osc.start();
+  const tr = pc.getTransceivers().find(t => t.receiver.track.kind === 'audio');
+  tr.direction = 'sendrecv';
+  await tr.sender.replaceTrack(dest.stream.getAudioTracks()[0]);
+  await pc.setLocalDescription(await pc.createAnswer());
+  await new Promise(r => { if (pc.iceGatheringState === 'complete') r(); pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && r(); setTimeout(r, 3000); });
+  await fetch('/answer', { method: 'POST', body: pc.localDescription.sdp });
+  window.state = 'answered';
+}
+main().catch(e => { window.state = 'error: ' + e.message; });
+</script>
+</body></html>

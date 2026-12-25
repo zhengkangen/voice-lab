@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>语音测试</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f5f5f7; --card:#fff; --fg:#1d1d1f; --mute:#6e6e73; --acc:#0a84ff; --bad:#ff3b30; --ok:#34c759; --line:#d2d2d7; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#000; --card:#1c1c1e; --fg:#f5f5f7; --mute:#98989d; --line:#38383a; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background:var(--bg); color:var(--fg);
+         padding: env(safe-area-inset-top) 12px calc(env(safe-area-inset-bottom) + 24px); }
+  h1 { font-size:20px; margin:14px 4px 8px; }
+  .card { background:var(--card); border-radius:14px; padding:12px 14px; margin:10px 0; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  label { display:block; font-size:14px; color:var(--mute); margin-top:8px; }
+  input[type=text], input[type=password], input[type=number], select, textarea {
+    width:100%; font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:transparent; color:inherit; }
+  textarea { min-height:90px; font-size:14px; }
+  .check { display:flex; gap:8px; align-items:center; margin-top:8px; font-size:15px; color:var(--fg); }
+  button { font:inherit; border:0; border-radius:12px; padding:10px 14px; background:var(--line); color:var(--fg); }
+  button.primary { background:var(--acc); color:#fff; }
+  #talk { width:100%; padding:18px; font-size:20px; border-radius:16px; }
+  #talk.live { background:var(--bad); }
+  #status { margin-top:8px; color:var(--mute); min-height:1.4em; }
+  .big { font-size:34px; font-weight:600; }
+  .mute { color:var(--mute); font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:4px 3px; border-bottom:1px solid var(--line); vertical-align:top; }
+  td.n { text-align:right; font-variant-numeric: tabular-nums; white-space:nowrap; }
+  #reply { white-space:pre-wrap; font-size:15px; min-height:1.4em; }
+  #log { font:11px/1.35 ui-monospace, Menlo, monospace; white-space:pre-wrap; max-height:320px; overflow:auto; margin:6px 0 0; }
+  .meter { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin-top:4px; }
+  .meter i { display:block; height:100%; width:0; background:var(--ok); transition:width .05s; }
+  .err { color:var(--bad); }
+</style>
+</head>
+<body>
+<h1>语音测试 · 千问实时</h1>
+
+<div class="card">
+  <button id="talk" class="primary" type="button">开始通话</button>
+  <div id="status">未连接</div>
+  <div class="row mute" style="margin-top:6px"><span style="width:2.5em">我</span><div class="meter" style="flex:1"><i id="mMic"></i></div></div>
+  <div class="row mute"><span style="width:2.5em">它</span><div class="meter" style="flex:1"><i id="mOut"></i></div></div>
+</div>
+
+<div class="card">
+  <div class="mute">说完 → 听到回答（中位数）</div>
+  <div class="big" id="median">–</div>
+  <div class="mute" id="connInfo">连接耗时：–</div>
+  <table style="margin-top:8px">
+    <thead><tr><th>#</th><th>说完→出声</th><th>判停</th><th>服务端→出声</th><th>回答开头</th></tr></thead>
+    <tbody id="turns"></tbody>
+  </table>
+  <div class="row" style="margin-top:10px">
+    <button id="copy" type="button">复制结果</button>
+    <button id="clear" type="button">清空</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="mute">它说的</div>
+  <div id="reply"></div>
+  <div class="mute" style="margin-top:8px">记账（测试，不会真的入账）</div>
+  <div id="expenses" class="mute">–</div>
+</div>
+
+<details class="card" id="setBox">
+  <summary>设置</summary>
+  <label>中转地址（函数计算的访问地址）</label>
+  <input id="sRelay" type="text" inputmode="url" autocomplete="off" placeholder="https://xxxx.cn-beijing.fcapp.run">
+  <label>口令（和函数计算里的 RELAY_SECRET 一样）</label>
+  <input id="sSecret" type="password" autocomplete="off">
+  <div class="row" style="margin-top:8px">
+    <button id="health" type="button">测一下中转</button><span id="healthOut" class="mute"></span>
+  </div>
+  <label>判断说完的方式</label>
+  <select id="sVad">
+    <option value="semantic_vad">语义判断（过滤「嗯」和背景音）</option>
+    <option value="server_vad">静音判断（按停顿时长）</option>
+  </select>
+  <label>静音多久算说完（毫秒，仅静音判断用，200–6000）</label>
+  <input id="sSilence" type="number" min="200" max="6000" step="100">
+  <label>音色</label>
+  <input id="sVoice" type="text" autocomplete="off">
+  <label class="check"><input id="sLong" type="checkbox"> 加 14,000 字假背景（测长背景）</label>
+  <label class="check"><input id="sBarge" type="checkbox"> 插话时主动打断（发 response.cancel）</label>
+  <label class="check"><input id="sAsr" type="checkbox"> 显示我说的话（需要 Key 也允许 qwen3-asr-flash-realtime）</label>
+  <label>角色设定</label>
+  <textarea id="sInstr"></textarea>
+  <div class="row" style="margin-top:8px"><button id="resetInstr" type="button">恢复默认设定</button></div>
+</details>
+
+<details class="card">
+  <summary>事件日志</summary>
+  <pre id="log"></pre>
+</details>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const KEY = 'voicelab.settings.v1';
+const DEFAULT_INSTR = [
+  '你是用户的私人语音助手（测试版）。',
+  '回答简短、口语化，一般一两句话；用户没问的不要展开。',
+  '用户常常中英混说，照常理解；你用中文回答，英文专有名词保持原样。',
+  '用户问今天有什么事、清单、待办时，调用 read_today。',
+  '用户说花了多少钱、买了什么、要记账时，调用 add_expense，不用先确认；调用后用一句话复述金额和项目。',
+  '现在是测试，清单和记账都是假数据。',
+].join('\n');
+const DEFAULTS = { relay: '', secret: '', vad: 'semantic_vad', silence: 800, voice: 'Tina', long: false, barge: false, asr: false, instr: DEFAULT_INSTR };
+
+const TOOLS = [
+  { type: 'function', function: {
+    name: 'read_today',
+    description: '读取用户今天的清单（待办、提醒）。用户问今天有什么事、清单、待办时调用。',
+    parameters: { type: 'object', properties: { scope: { type: 'string', description: '可省略；例如 待办、提醒' } }, required: [] } } },
+  { type: 'function', function: {
+    name: 'add_expense',
+    description: '记一笔支出。用户说花了多少钱、买了什么、要记账时调用。',
+    parameters: { type: 'object', properties: {
+      amount: { type: 'number', description: '金额，单位元' },
+      item: { type: 'string', description: '买了什么或花在哪里' },
+      category: { type: 'string', description: '类别，例如 餐饮、交通、购物；可省略' } },
+      required: ['amount', 'item'] } } },
+];
+
+// ---------- settings ----------
+function loadSettings() {
+  try { return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(KEY) || '{}')); }
+  catch { return Object.assign({}, DEFAULTS); }
+}
+let cfg = loadSettings();
+const fields = { relay: 'sRelay', secret: 'sSecret', vad: 'sVad', silence: 'sSilence', voice: 'sVoice', long: 'sLong', barge: 'sBarge', asr: 'sAsr', instr: 'sInstr' };
+function paintSettings() {
+  for (const [k, id] of Object.entries(fields)) {
+    const el = $(id);
+    if (el.type === 'checkbox') el.checked = !!cfg[k]; else el.value = cfg[k];
+  }
+}
+function saveSettings() {
+  for (const [k, id] of Object.entries(fields)) {
+    const el = $(id);
+    cfg[k] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? Number(el.value) : el.value.trim());
+  }
+  localStorage.setItem(KEY, JSON.stringify(cfg));
+}
+paintSettings();
+for (const id of Object.values(fields)) $(id).addEventListener('change', saveSettings);
+$('resetInstr').onclick = () => { $('sInstr').value = DEFAULT_INSTR; saveSettings(); };
+if (!cfg.relay || !cfg.secret) $('setBox').open = true;
+
+// ---------- log ----------
+const T0 = performance.now();
+const logLines = [];
+let deltaCount = 0;
+function log(dir, text, cls) {
+  const t = ((performance.now() - T0) / 1000).toFixed(3).padStart(8);
+  logLines.push(`${t} ${dir} ${text}`);
+  if (logLines.length > 200) logLines.shift();
+  $('log').textContent = logLines.join('\n');
+  if (cls === 'err') errors.push(`${t} ${text}`);
+}
+const errors = [];
+function setStatus(text, bad) { $('status').textContent = text; $('status').className = bad ? 'err' : ''; }
+
+// ---------- fake data ----------
+function longBackground() {
+  const topics = ['早餐', '通勤', '读书', '运动', '天气', '购物', '电影', '旅行', '学习', '家务'];
+  const parts = ['以下是测试用的填充背景，与用户真实情况无关，不要主动提起。'];
+  let i = 1, s = parts[0];
+  while (s.length < 14000) {
+    const tp = topics[i % topics.length];
+    const p = `第${i}条：测试人物在第${(i * 7) % 28 + 1}天记录了关于${tp}的一些想法，花费约${(i * 13) % 97 + 3}元，用时${(i * 11) % 50 + 10}分钟，心情评分${(i * 3) % 5 + 1}分，备注编号${1000 + i * 37}。`;
+    parts.push(p); s += p; i++;
+  }
+  return parts.join('\n');
+}
+function today() {
+  const d = new Date();
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+const expenses = [];
+function runTool(name, argsText) {
+  let args = {};
+  try { args = JSON.parse(argsText || '{}'); } catch { return JSON.stringify({ ok: false, error: '参数不是合法 JSON' }); }
+  if (name === 'read_today') {
+    return JSON.stringify({ 日期: today(), 待办: ['18:00 取快递', '给妈妈打电话', '周五把备份下载到电脑'], 提醒: ['明早 9:00 晨检'], 说明: '测试数据' });
+  }
+  if (name === 'add_expense') {
+    const amount = Number(args.amount);
+    if (!isFinite(amount) || !args.item) return JSON.stringify({ ok: false, error: '缺少金额或项目' });
+    expenses.push(`${args.item} ${amount} 元${args.category ? '（' + args.category + '）' : ''}`);
+    $('expenses').textContent = expenses.join('；');
+    return JSON.stringify({ ok: true, 已记录: `${args.item} ${amount}元`, 说明: '测试模式，没有真正入账' });
+  }
+  return JSON.stringify({ ok: false, error: '未知工具' });
+}
+
+// ---------- measurements ----------
+const turns = [];      // finished turns
+let connInfo = null;
+const median = a => { const s = a.filter(x => x != null).sort((x, y) => x - y); if (!s.length) return null; const m = s.length >> 1; return Math.round(s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2); };
+const fmt = v => v == null ? '–' : `${Math.round(v)}`;
+function paintTurns() {
+  $('turns').innerHTML = '';
+  turns.forEach((t, i) => {
+    const tr = document.createElement('tr');
+    const cells = [String(i + 1) + (t.kind === 'tool' ? ' 工具' : ''), fmt(t.total), fmt(t.vad), fmt(t.server), (t.kind === 'tool' ? `[工具后 ${fmt(t.afterTool)}] ` : '') + (t.text || '').slice(0, 18)];
+    cells.forEach((c, j) => { const td = document.createElement('td'); td.textContent = c; if (j > 0 && j < 4) td.className = 'n'; tr.appendChild(td); });
+    $('turns').appendChild(tr);
+  });
+  const m = median(turns.filter(t => t.kind === 'voice').map(t => t.total));
+  $('median').textContent = m == null ? '–' : `${m} ms`;
+}
+function resultText() {
+  const ua = navigator.userAgent.replace(/\s+/g, ' ').slice(0, 140);
+  const lines = [
+    `语音测试结果 ${new Date().toLocaleString('zh-CN')}`,
+    `设置：${cfg.vad}${cfg.vad === 'server_vad' ? ' ' + cfg.silence + 'ms' : ''}，音色 ${cfg.voice}，长背景 ${cfg.long ? '开' : '关'}，主动打断 ${cfg.barge ? '开' : '关'}`,
+    `连接：${connInfo ? `中转 ${connInfo.relayMs}ms（阿里云 ${connInfo.upstreamMs ?? '?'}ms，函数已运行 ${connInfo.uptime ?? '?'}ms）、到可以说话 ${connInfo.readyMs ?? '?'}ms` : '–'}`,
+    `说完→出声 中位数：${median(turns.filter(t => t.kind === 'voice').map(t => t.total)) ?? '–'} ms；工具轮中位数：${median(turns.filter(t => t.kind === 'tool').map(t => t.total)) ?? '–'} ms`,
+    '轮次（说完→出声 / 判停 / 服务端→出声 ms，回答开头）：',
+    ...turns.map((t, i) => `${i + 1}${t.kind === 'tool' ? '工具' : ''}: ${fmt(t.total)} / ${fmt(t.vad)} / ${fmt(t.server)}${t.kind === 'tool' ? `（工具后 ${fmt(t.afterTool)}）` : ''}  ${(t.text || '').slice(0, 30)}`),
+    `记账：${expenses.join('；') || '–'}`,
+    `错误：${errors.length ? errors.join(' | ').slice(0, 600) : '无'}`,
+    `浏览器：${ua}`,
+  ];
+  return lines.join('\n');
+}
+$('copy').onclick = async () => {
+  const text = resultText();
+  try { await navigator.clipboard.writeText(text); $('copy').textContent = '已复制'; }
+  catch { prompt('复制下面的内容', text); }
+  setTimeout(() => $('copy').textContent = '复制结果', 1500);
+};
+$('clear').onclick = () => { turns.length = 0; errors.length = 0; expenses.length = 0; $('expenses').textContent = '–'; paintTurns(); };
+
+// ---------- relay health ----------
+function relayBase() { return (cfg.relay || '').replace(/\/+$/, ''); }
+$('health').onclick = async () => {
+  saveSettings();
+  if (!relayBase()) { $('healthOut').textContent = '先填中转地址'; return; }
+  const t = performance.now();
+  try {
+    const r = await fetch(relayBase() + '/health', { cache: 'no-store' });
+    const j = await r.json();
+    const up = r.headers.get('x-relay-uptime-ms');
+    $('healthOut').textContent = `${Math.round(performance.now() - t)} ms，${j.configured ? '配置齐全' : '环境变量没配全'}${up && Number(up) < 5000 ? '（刚冷启动）' : ''}`;
+  } catch (e) {
+    $('healthOut').textContent = `连不上：${e.message}`;
+  }
+};
+
+// ---------- session ----------
+let sess = null;
+
+class Session {
+  constructor() {
+    this.stopped = false;
+    this.channels = new Set();
+    this.eventChannel = null;
+    this.sessionCreated = false;
+    this.updateSent = false;
+    this.ready = false;
+    this.responding = false;
+    this.pendingTools = [];
+    this.turn = null;
+    this.lastVoiceAt = 0;
+    this.toolWaitSince = null;
+    this.replyText = '';
+    this.abort = new AbortController();
+  }
+
+  async start() {
+    saveSettings();
+    if (!relayBase() || !cfg.secret) { $('setBox').open = true; throw new Error('先在设置里填中转地址和口令'); }
+    this.tStart = performance.now();
+    setStatus('请求麦克风…');
+    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    await this.ctx.resume().catch(() => {});
+    this.pc = new RTCPeerConnection({ iceServers: [] });
+    this.audioTx = this.pc.addTransceiver('audio', { direction: 'sendrecv' });
+    this.bind(this.pc.createDataChannel('oai-events'));
+    this.pc.ondatachannel = ({ channel }) => this.bind(channel);
+    this.remoteStream = new MediaStream();
+    this.audioEl = document.createElement('audio');
+    this.audioEl.autoplay = true;
+    this.audioEl.setAttribute('playsinline', '');
+    document.body.appendChild(this.audioEl);
+    this.pc.ontrack = ({ track }) => {
+      if (track.kind !== 'audio' || this.stopped) return;
+      this.remoteStream.addTrack(track);
+      this.audioEl.srcObject = this.remoteStream;
+      this.audioEl.play().catch(() => log('!!', '自动播放被拦，点一下页面', 'err'));
+      try {
+        const src = this.ctx.createMediaStreamSource(this.remoteStream);
+        this.outAn = this.ctx.createAnalyser(); this.outAn.fftSize = 512;
+        src.connect(this.outAn);
+      } catch (e) { log('!!', '无法测量回放音量：' + e.message); }
+    };
+    this.pc.onconnectionstatechange = () => {
+      const st = this.pc.connectionState;
+      log('..', 'WebRTC ' + st);
+      if (st === 'connected') this.tryInit();
+      else if (st === 'failed' || st === 'closed') this.end('连接' + (st === 'failed' ? '失败' : '已关闭'));
+      else if (st === 'disconnected') setStatus('连接中断，等待恢复…', true);
+    };
+
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    if (this.stopped) { this.stream.getTracks().forEach(t => t.stop()); return; }
+    const micSrc = this.ctx.createMediaStreamSource(this.stream);
+    this.micAn = this.ctx.createAnalyser(); this.micAn.fftSize = 512;
+    micSrc.connect(this.micAn);
+    this.meterTimer = setInterval(() => this.meter(), 20);
+
+    setStatus('连接中…');
+    await this.pc.setLocalDescription(await this.pc.createOffer());
+    await this.iceDone();
+    const t = performance.now();
+    const r = await fetch(relayBase() + '/sdp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/sdp', 'x-relay-secret': cfg.secret },
+      body: this.pc.localDescription.sdp,
+      signal: this.abort.signal,
+    });
+    const body = await r.text();
+    connInfo = { relayMs: Math.round(performance.now() - t), upstreamMs: r.headers.get('x-upstream-ms'), uptime: r.headers.get('x-relay-uptime-ms') };
+    if (!r.ok) throw new Error(`中转返回 ${r.status}：${body.slice(0, 200)}`);
+    if (this.stopped) return;
+    await this.pc.setRemoteDescription({ type: 'answer', sdp: body.trim().replace(/\r?\n/g, '\r\n') + '\r\n' });
+    this.paintConn();
+  }
+
+  iceDone() {
+    return new Promise((resolve) => {
+      if (this.pc.iceGatheringState === 'complete') return resolve();
+      const timer = setTimeout(done, 3000);   // send what we have after 3 s
+      const pc = this.pc;
+      function done() { clearTimeout(timer); pc.removeEventListener('icegatheringstatechange', check); resolve(); }
+      function check() { if (pc.iceGatheringState === 'complete') done(); }
+      pc.addEventListener('icegatheringstatechange', check);
+    });
+  }
+
+  bind(ch) {
+    this.channels.add(ch);
+    ch.onopen = () => { log('..', `通道 ${ch.label} 打开`); this.tryInit(); };
+    ch.onmessage = ({ data }) => {
+      let ev; try { ev = JSON.parse(data); } catch { return log('!!', '无法解析：' + String(data).slice(0, 80)); }
+      if (ev && typeof ev === 'object') this.onEvent(ev, ch);
+    };
+    ch.onclose = () => { this.channels.delete(ch); if (ch === this.eventChannel) this.end('事件通道关闭'); };
+    if (ch.readyState === 'open') ch.onopen();
+  }
+
+  sendEv(ev) {
+    const ch = this.eventChannel;
+    if (!ch || ch.readyState !== 'open') { log('!!', '通道不可用，未发送 ' + ev.type, 'err'); return; }
+    ev.event_id = ev.event_id || 'event_' + (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '') : Date.now());
+    ch.send(JSON.stringify(ev));
+    log('→', ev.type + (ev.item ? ' ' + ev.item.type : ''));
+  }
+
+  tryInit() {
+    if (this.stopped || this.updateSent || !this.sessionCreated || this.pc.connectionState !== 'connected' || this.eventChannel?.readyState !== 'open') return;
+    let instructions = cfg.instr || DEFAULT_INSTR;
+    if (cfg.long) instructions += '\n\n' + longBackground();
+    const session = {
+      modalities: ['text', 'audio'],
+      voice: cfg.voice || 'Tina',
+      instructions,
+      turn_detection: cfg.vad === 'server_vad'
+        ? { type: 'server_vad', silence_duration_ms: Math.min(6000, Math.max(200, Number(cfg.silence) || 800)) }
+        : { type: cfg.vad },
+      tools: TOOLS,
+    };
+    if (cfg.asr) session.input_audio_transcription = { model: 'qwen3-asr-flash-realtime' };
+    this.sendEv({ type: 'session.update', session });
+    this.updateSent = true;
+    setStatus('配置会话…');
+  }
+
+  async onEvent(ev, ch) {
+    const now = performance.now();
+    const type = ev.type || '?';
+    if (type.endsWith('.delta')) { deltaCount++; } else { log('←', type + (type === 'error' ? ' ' + JSON.stringify(ev.error).slice(0, 200) : ''), type === 'error' ? 'err' : ''); }
+
+    switch (type) {
+      case 'session.created':
+        this.sessionCreated = true; this.eventChannel = ch; this.tryInit(); break;
+      case 'session.updated':
+        if (this.updateSent && !this.ready) {
+          this.ready = true;
+          await this.audioTx.sender.replaceTrack(this.stream.getAudioTracks()[0]);
+          connInfo.readyMs = Math.round(now - this.tStart);
+          this.paintConn();
+          setStatus('可以说话了');
+          this.wake();
+        }
+        break;
+      case 'input_audio_buffer.speech_started':
+        this.turn = { kind: 'voice', startedAt: now };
+        setStatus('在听…');
+        if (cfg.barge && this.responding) this.sendEv({ type: 'response.cancel' });
+        break;
+      case 'input_audio_buffer.speech_stopped': {
+        const t = this.turn || (this.turn = { kind: 'voice', startedAt: now });
+        t.stoppedAt = now;
+        t.userEndAt = this.lastVoiceAt > t.startedAt - 3000 ? this.lastVoiceAt : null;
+        setStatus('在想…');
+        break;
+      }
+      case 'conversation.item.input_audio_transcription.completed':
+        if (ev.transcript) log('我', ev.transcript);
+        break;
+      case 'response.created':
+        this.responding = true; this.replyText = '';
+        if (this.turn && !this.turn.respAt) this.turn.respAt = now;
+        break;
+      case 'response.audio_transcript.delta':
+      case 'response.text.delta':
+        this.replyText += ev.delta || '';
+        $('reply').textContent = this.replyText;
+        if (this.turn) { this.turn.text = this.replyText; if (!this.turn.firstTextAt) this.turn.firstTextAt = now; }
+        break;
+      case 'response.function_call_arguments.done': {
+        const output = runTool(ev.name, ev.arguments);
+        log('工具', `${ev.name}(${(ev.arguments || '').trim()}) → ${output.slice(0, 80)}`);
+        if (this.turn) this.turn.kind = 'tool';
+        this.pendingTools.push({ call_id: ev.call_id, output });
+        break;
+      }
+      case 'response.done':
+        this.responding = false;
+        if (this.pendingTools.length) {
+          for (const p of this.pendingTools) this.sendEv({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: p.call_id, output: p.output } });
+          this.pendingTools = [];
+          this.sendEv({ type: 'response.create' });
+          if (!this.turn || this.turn.done) this.turn = { kind: 'tool', startedAt: now, stoppedAt: now, userEndAt: null };
+          this.turn.kind = 'tool';
+          this.turn.toolSentAt = performance.now();   // turn stays open until the follow-up answer is done
+        } else {
+          this.finishTurn();
+          setStatus('可以说话了');
+        }
+        break;
+      case 'error':
+        // Stay connected; most errors (e.g. cancel with no active response) are not fatal.
+        setStatus('出错：' + (ev.error?.message || '未知').slice(0, 80), true);
+        break;
+    }
+  }
+
+  finishTurn() {
+    const t = this.turn;
+    if (!t || t.done) return;
+    t.done = true;
+    if (t.firstAudioAt) {
+      const base = t.kind === 'voice' ? (t.userEndAt ?? t.stoppedAt) : t.stoppedAt;
+      t.total = t.firstAudioAt - base;
+      t.vad = t.kind === 'voice' && t.userEndAt ? t.stoppedAt - t.userEndAt : null;
+      t.server = t.firstAudioAt - t.stoppedAt;
+      if (t.afterToolAt) t.afterTool = t.afterToolAt - t.toolSentAt;
+    } else if (t.firstTextAt) {
+      t.server = t.firstTextAt - t.stoppedAt;
+    }
+    if (t.total != null || t.server != null || t.text) turns.push(t);
+    paintTurns();
+  }
+
+  meter() {
+    const now = performance.now();
+    const rms = an => { if (!an) return 0; const a = new Float32Array(an.fftSize); an.getFloatTimeDomainData(a); let s = 0; for (const v of a) s += v * v; return Math.sqrt(s / a.length); };
+    const mic = rms(this.micAn), out = rms(this.outAn);
+    $('mMic').style.width = Math.min(100, mic * 400) + '%';
+    $('mOut').style.width = Math.min(100, out * 400) + '%';
+    if (mic > 0.02 && out < 0.01) this.lastVoiceAt = now;   // ignore mic while it is talking (echo)
+    const t = this.turn;
+    if (t && t.stoppedAt && !t.firstAudioAt && out > 0.01 && now > t.stoppedAt) t.firstAudioAt = now;
+    if (t && t.toolSentAt && !t.afterToolAt && out > 0.01 && now > t.toolSentAt) t.afterToolAt = now;
+  }
+
+  paintConn() {
+    if (!connInfo) return;
+    $('connInfo').textContent = `连接耗时：中转 ${connInfo.relayMs} ms（阿里云 ${connInfo.upstreamMs ?? '?'} ms${connInfo.uptime && Number(connInfo.uptime) < 5000 ? '，含冷启动' : ''}），到可以说话 ${connInfo.readyMs ?? '…'} ms`;
+  }
+
+  async wake() {
+    try { if ('wakeLock' in navigator) { this.lock = await navigator.wakeLock.request('screen'); log('..', '屏幕常亮已开'); } }
+    catch (e) { log('..', '屏幕常亮不可用：' + e.message); }
+  }
+
+  end(reason) {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.finishTurn();
+    this.abort.abort();
+    clearInterval(this.meterTimer);
+    this.stream?.getTracks().forEach(t => t.stop());
+    this.channels.forEach(c => { try { c.close(); } catch {} });
+    try { this.pc?.close(); } catch {}
+    this.remoteStream?.getTracks().forEach(t => t.stop());
+    if (this.audioEl) { this.audioEl.pause(); this.audioEl.srcObject = null; this.audioEl.remove(); }
+    this.ctx?.close().catch(() => {});
+    this.lock?.release().catch(() => {});
+    $('mMic').style.width = $('mOut').style.width = '0';
+    log('..', '结束：' + (reason || '手动') + (deltaCount ? `（增量事件 ${deltaCount} 条）` : ''));
+    setStatus(reason && reason !== '手动' ? '已断开：' + reason : '未连接', reason && reason !== '手动');
+    $('talk').textContent = '开始通话'; $('talk').classList.remove('live');
+    if (sess === this) sess = null;
+  }
+}
+
+$('talk').onclick = async () => {
+  if (sess) { sess.end('手动'); return; }
+  sess = new Session();
+  $('talk').textContent = '结束通话'; $('talk').classList.add('live');
+  try { await sess.start(); }
+  catch (e) { log('!!', e.message, 'err'); const s = sess; s?.end(e.message); setStatus(e.message, true); }
+};
+
+document.addEventListener('visibilitychange', () => {
+  log('..', '页面' + (document.hidden ? '切到后台' : '回到前台') + (sess ? '，连接 ' + sess.pc?.connectionState : ''));
+  if (!sess) return;
+  if (document.hidden) sess.lock = null;            // the system releases the wake lock when hidden
+  else if (sess.ready && !sess.stopped) sess.wake();
+});
+window.addEventListener('pagehide', () => sess?.end('页面关闭'));
+</script>
+</body>
+</html>
