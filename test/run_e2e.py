@@ -81,6 +81,21 @@ try:
     check("wrong content type -> 415", s == 415, str(s))
     s, _, _ = http("POST", RELAY + "/sdp", b"v=0" + b"x" * 70000, dict(o, **{"Content-Type": "application/sdp", "x-relay-secret": SECRET}))
     check("oversized body -> 413", s == 413, str(s))
+    J = {"Content-Type": "application/json"}
+    s, _, b = http("POST", RELAY + "/search", json.dumps({"q": "明天上海天气"}).encode(), dict(o, **J))
+    check("search without secret -> 401", s == 401, str(s))
+    s, _, _ = http("POST", RELAY + "/search", b"q=x", dict(o, **{"Content-Type": "text/plain", "x-relay-secret": SECRET}))
+    check("search wrong content type -> 415", s == 415, str(s))
+    s, _, _ = http("POST", RELAY + "/search", json.dumps({"q": ""}).encode(), dict(o, **J, **{"x-relay-secret": SECRET}))
+    check("search empty q -> 400", s == 400, str(s))
+    s, h, b = http("POST", RELAY + "/search", json.dumps({"q": "明天上海天气"}).encode(), dict(o, **J, **{"x-relay-secret": SECRET}))
+    seen_s = json.loads(http("GET", MOCK + "/seen-search")[2])
+    last = seen_s[-1]["body"] if seen_s else {}
+    check("search -> 200 answer; upstream got qwen3.8-flash + enable_search(forced, turbo, extension) + the query + key",
+          s == 200 and "小雨" in json.loads(b)["answer"] and seen_s[-1]["auth"] and last.get("model") == "qwen3.8-flash"
+          and last.get("enable_search") is True and last.get("search_options", {}).get("forced_search") is True
+          and last.get("search_options", {}).get("enable_search_extension") is True and last["messages"][-1]["content"] == "明天上海天气"
+          and last.get("enable_thinking") is False, b[:80])
 
     # ---- end to end in Chromium ----
     with sync_playwright() as p:
